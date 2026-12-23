@@ -2,7 +2,7 @@ package com.example.booknookv2
 
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody
 import retrofit2.HttpException
 import retrofit2.Response
@@ -17,7 +17,7 @@ fun openLibraryJson(json: String): Map<String, OpenLibraryBook> =
     gson.fromJson(json, object : TypeToken<Map<String, OpenLibraryBook>>() {}.type)
 
 fun httpError(code: Int): HttpException =
-    HttpException(Response.error<Any>(code, ResponseBody.create(MediaType.parse("application/json"), "{}")))
+    HttpException(Response.error<Any>(code, ResponseBody.create("application/json".toMediaType(), "{}")))
 
 class FakeGoogle(private val handler: (String) -> GoogleBooksResponse) : GoogleBooksService {
     val queries = mutableListOf<String>()
