@@ -2,10 +2,12 @@ package com.example.booknookv2
 
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "books",
+    indices = [Index("ownerId"), Index("bookcaseId")],
     foreignKeys = [
         ForeignKey(
             entity = User::class,
@@ -40,5 +42,8 @@ data class Book(
     val coverImagePath: String? = null,
     val imageUrl: String? = null,
 
-    val myNotes: String? = null
+    val myNotes: String? = null,
+
+    /** Where the looked-up details came from, for example "Google Books + Open Library". */
+    val dataSource: String? = null
 )

@@ -1,8 +1,21 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.google.devtools.ksp)
 }
+
+// Optional free Google Books API key. Put GOOGLE_BOOKS_API_KEY=... in local.properties (never
+// committed) or set it as an environment variable in CI. Without it the app still works, on
+// Google's shared keyless quota, with Open Library as the backup.
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val googleBooksApiKey: String = localProperties.getProperty("GOOGLE_BOOKS_API_KEY")
+    ?: System.getenv("GOOGLE_BOOKS_API_KEY")
+    ?: ""
 
 android {
     namespace = "com.example.booknookv2"
@@ -18,6 +31,7 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "GOOGLE_BOOKS_API_KEY", "\"$googleBooksApiKey\"")
     }
 
     buildTypes {
@@ -40,7 +54,14 @@ android {
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
+}
+
+// Room writes each schema version here (app/schemas/). Commit these files: migration tests and
+// future migrations are checked against them.
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
@@ -59,10 +80,10 @@ dependencies {
     // Lifecycle (ViewModel & LiveData)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.lifecycle.livedata.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
 
     //other dependencies
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
-    implementation("androidx.lifecycle:lifecycle-livedata-ktx:2.6.2")
     implementation("io.coil-kt:coil:2.4.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
@@ -72,6 +93,8 @@ dependencies {
     implementation(libs.androidx.core.splashscreen)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.sqlite.jdbc)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
 }

@@ -1,7 +1,10 @@
 package com.example.booknookv2
 
 import android.os.Bundle
-import android.widget.*
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.ViewModelProvider
@@ -22,24 +25,34 @@ class RegisterActivity : AppCompatActivity() {
         setContentView(R.layout.activity_register)
 
         viewModel = ViewModelProvider(this)[RegisterViewModel::class.java]
+        val btnRegister = findViewById<Button>(R.id.btnRegister)
 
-        viewModel.registrationSuccess.observe(this) { success ->
-            if (success) {
-                Toast.makeText(this, "Account Created!", Toast.LENGTH_SHORT).show()
-                finish()
+        viewModel.result.observe(this) { event ->
+            when (val result = event.getIfNotHandled() ?: return@observe) {
+                RegistrationResult.Success -> {
+                    Toast.makeText(this, "Account created. You can log in now.", Toast.LENGTH_SHORT).show()
+                    finish()
+                }
+                RegistrationResult.UsernameTaken ->
+                    Toast.makeText(this, "Username taken", Toast.LENGTH_SHORT).show()
+                RegistrationResult.EmailTaken ->
+                    Toast.makeText(this, "An account already uses that email", Toast.LENGTH_SHORT).show()
+                is RegistrationResult.Invalid ->
+                    Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
             }
         }
+        viewModel.busy.observe(this) { busy -> btnRegister.isEnabled = !busy }
 
         findViewById<Button>(R.id.btnSelectPhoto).setOnClickListener {
             pickImage.launch("image/*")
         }
 
-        findViewById<Button>(R.id.btnRegister).setOnClickListener {
+        btnRegister.setOnClickListener {
             val user = findViewById<EditText>(R.id.etUsername).text.toString()
             val email = findViewById<EditText>(R.id.etEmail).text.toString()
             val pass = findViewById<EditText>(R.id.etPassword).text.toString()
 
-            if (user.isNotEmpty() && pass.isNotEmpty() && email.isNotEmpty()) {
+            if (user.isNotBlank() && pass.isNotEmpty() && email.isNotBlank()) {
                 viewModel.registerUser(user, email, pass, selectedImageUri)
             } else {
                 Toast.makeText(this, "Please fill in all fields", Toast.LENGTH_SHORT).show()

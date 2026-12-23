@@ -2,10 +2,12 @@ package com.example.booknookv2
 
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "bookcases",
+    indices = [Index("ownerId")],
     foreignKeys = [
         ForeignKey(
             entity = User::class,

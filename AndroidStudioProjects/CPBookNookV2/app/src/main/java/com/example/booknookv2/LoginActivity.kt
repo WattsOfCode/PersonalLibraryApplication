@@ -2,8 +2,17 @@ package com.example.booknookv2
 
 import android.content.Intent
 import android.os.Bundle
-import android.widget.*
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 
 class LoginActivity : AppCompatActivity() {
@@ -21,35 +30,40 @@ class LoginActivity : AppCompatActivity() {
         val tvRegister = findViewById<TextView>(R.id.tvGoToRegister)
         val btnBiometric = findViewById<ImageButton>(R.id.btnBiometricLogin)
 
-
-
-        // policing login
-        viewModel.loginResult.observe(this) { isSuccess ->
-            if (isSuccess) {
-                val username = etUsername.text.toString()
-
-                if (username.isNotEmpty()) {
-                    val prefs = getSharedPreferences("BookNookPrefs", MODE_PRIVATE)
-                    prefs.edit().putString("last_logged_in_user", username).apply()
+        // Navigation happens only here, after the login has really finished and set the session.
+        viewModel.loginResult.observe(this) { event ->
+            when (val result = event.getIfNotHandled() ?: return@observe) {
+                is LoginResult.Success -> {
+                    Toast.makeText(this, "Welcome back!", Toast.LENGTH_SHORT).show()
+                    startActivity(Intent(this, DashboardActivity::class.java))
+                    finish()
                 }
-
-                Toast.makeText(this, "Welcome back!", Toast.LENGTH_SHORT).show()
-                startActivity(Intent(this, DashboardActivity::class.java))
-                finish()
-            } else {
-                Toast.makeText(this, "Invalid credentials", Toast.LENGTH_SHORT).show()
+                LoginResult.InvalidCredentials ->
+                    Toast.makeText(this, "Invalid username or password", Toast.LENGTH_SHORT).show()
+                LoginResult.NoSavedUser ->
+                    Toast.makeText(this, "Log in with your password once first", Toast.LENGTH_LONG).show()
+                is LoginResult.Error ->
+                    Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
             }
         }
+        viewModel.busy.observe(this) { busy -> btnLogin.isEnabled = !busy }
 
+        val canUseBiometrics = BiometricManager.from(this)
+            .canAuthenticate(BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+        btnBiometric.visibility = if (canUseBiometrics) View.VISIBLE else View.GONE
         btnBiometric.setOnClickListener {
-            showBiometricPrompt()
+            if (UserSession.biometricUserId() <= 0) {
+                Toast.makeText(this, "Log in with your password once first", Toast.LENGTH_LONG).show()
+            } else {
+                showBiometricPrompt()
+            }
         }
 
         btnLogin.setOnClickListener {
             val user = etUsername.text.toString()
             val pass = etPassword.text.toString()
 
-            if (user.isNotEmpty() && pass.isNotEmpty()) {
+            if (user.isNotBlank() && pass.isNotEmpty()) {
                 viewModel.loginUser(user, pass)
             } else {
                 Toast.makeText(this, "Please enter credentials", Toast.LENGTH_SHORT).show()
@@ -57,36 +71,35 @@ class LoginActivity : AppCompatActivity() {
         }
 
         tvRegister.setOnClickListener {
-            val intent = Intent(this, RegisterActivity::class.java)
-            startActivity(intent)
+            startActivity(Intent(this, RegisterActivity::class.java))
         }
     }
+
     private fun showBiometricPrompt() {
-        val executor = androidx.core.content.ContextCompat.getMainExecutor(this)
+        val executor = ContextCompat.getMainExecutor(this)
 
-        val biometricPrompt = androidx.biometric.BiometricPrompt(this, executor,
-            object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) {
+        val biometricPrompt = BiometricPrompt(this, executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     super.onAuthenticationSucceeded(result)
-
-                    val prefs = getSharedPreferences("BookNookPrefs", MODE_PRIVATE)
-                    val lastUser = prefs.getString("last_logged_in_user", null)
-                    if (lastUser != null) {
-                        viewModel.loginWithoutPassword(lastUser)
-                    }
-                    startActivity(Intent(this@LoginActivity, DashboardActivity::class.java))
-                    finish()
+                    // Only start the login here; the loginResult observer opens the dashboard.
+                    viewModel.loginWithBiometricUser()
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     super.onAuthenticationError(errorCode, errString)
-                    Toast.makeText(applicationContext, "Auth error: $errString", Toast.LENGTH_SHORT).show()
+                    if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                        errorCode != BiometricPrompt.ERROR_USER_CANCELED
+                    ) {
+                        Toast.makeText(applicationContext, "Auth error: $errString", Toast.LENGTH_SHORT).show()
+                    }
                 }
             })
 
-        val promptInfo = androidx.biometric.BiometricPrompt.PromptInfo.Builder()
+        val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle("Biometric Login")
             .setSubtitle("Log in using your fingerprint or face")
+            .setAllowedAuthenticators(BIOMETRIC_STRONG)
             .setNegativeButtonText("Use Password")
             .build()
 
