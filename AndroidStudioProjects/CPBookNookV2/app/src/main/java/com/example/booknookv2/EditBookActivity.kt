@@ -2,172 +2,241 @@ package com.example.booknookv2
 
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
 import android.widget.ArrayAdapter
-import android.widget.AutoCompleteTextView
 import android.widget.Toast
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import coil.load
 import com.example.booknookv2.databinding.ActivityEditBookBinding
-import org.json.JSONObject
-import java.net.URL
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 
 class EditBookActivity : AppCompatActivity() {
-    private var allBookcases: List<Bookcase> = emptyList()
-    private var selectedBookcaseId: Int? = null
-    private var bookId: Int = -1
     private lateinit var binding: ActivityEditBookBinding
     private lateinit var viewModel: BookViewModel
-    private var selectedImageUri: Uri? = null
-    private var existingCoverPath: String? = null
+    private var userId: Int = -1
 
-    private var currentIsbn: String? = null
+    private var allBookcases: List<Bookcase> = emptyList()
+    private var selectedBookcaseId: Int? = null
+
+    /** The book being edited, or null when adding a new one. Unedited fields are kept from it. */
+    private var loadedBook: Book? = null
+    private var bookId: Int = -1
+
+    /** A picked cover, already copied into app storage so it still loads after a restart. */
+    private var pickedCoverPath: String? = null
+
     private val pickMedia =
         registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            if (uri != null) {
-                selectedImageUri = uri
-                binding.imgBookCoverPreview.setImageURI(uri)
-            }
+            if (uri != null) copyCoverToAppStorage(uri)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        userId = requireUserIdOrLogin() ?: return
+
         binding = ActivityEditBookBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
         viewModel = ViewModelProvider(this)[BookViewModel::class.java]
 
-        SetupBookcaseSpinner()
-
-        viewModel.statusMessage.observe(this) { message ->
-            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-            if (message.contains("Successfully")) finish()
+        savedInstanceState?.let {
+            if (it.containsKey(STATE_SHELF_ID)) selectedBookcaseId = it.getInt(STATE_SHELF_ID)
+            pickedCoverPath = it.getString(STATE_COVER)
+            pickedCoverPath?.let { path -> binding.imgBookCoverPreview.load(path) }
         }
 
+        setupBookcaseMenu()
+        observeEvents()
 
-        currentIsbn = intent.getStringExtra("SCAN_RESULT_ISBN")
-        if (!currentIsbn.isNullOrEmpty()) {
-            binding.editBookIsbn.setText(currentIsbn)
-            val currentUserId = UserSession.currentUser?.id ?: -1
-            viewModel.scanAndSaveBook(currentIsbn!!, currentUserId)
-        }
-
-        val existingBookId = intent.getIntExtra("BOOK_ID", -1)
-        if (existingBookId != -1) {
-            this.bookId = existingBookId
-            binding.btnDeleteBook.visibility = android.view.View.VISIBLE
-
-            viewModel.getBooksForUser(UserSession.currentUser?.id ?: -1).observe(this) { books ->
-                val book = books.find { it.id == existingBookId }
-                book?.let {
-                    populateFields(it)
-
-                    binding.btnDeleteBook.setOnClickListener {
-                        showDeleteConfirmation(book)
-                    }
+        bookId = intent.getIntExtra(EXTRA_BOOK_ID, -1)
+        if (bookId > 0) {
+            binding.btnDeleteBook.visibility = View.VISIBLE
+            viewModel.loadBook(bookId, userId).observe(this) { book ->
+                if (book == null) {
+                    Toast.makeText(this, "That book is no longer in your library", Toast.LENGTH_SHORT).show()
+                    finish()
+                    return@observe
                 }
+                loadedBook = book
+                // After rotation the views already hold what the user typed; don't overwrite it.
+                if (savedInstanceState == null) populateFields(book)
+                binding.btnDeleteBook.setOnClickListener { showDeleteConfirmation(book) }
             }
-
         }
+
         binding.btnSaveBook.setOnClickListener { saveBook() }
         binding.btnBackBook.setOnClickListener { finish() }
         binding.imgBookCoverPreview.setOnClickListener {
-            pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
     }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        selectedBookcaseId?.let { outState.putInt(STATE_SHELF_ID, it) }
+        outState.putString(STATE_COVER, pickedCoverPath)
+    }
+
+    private fun observeEvents() {
+        viewModel.events.observe(this) { event ->
+            when (val e = event.getIfNotHandled() ?: return@observe) {
+                // Finish only once the database has confirmed the save or delete.
+                is BookEvent.Saved -> {
+                    Toast.makeText(this, "Saved ${e.title}", Toast.LENGTH_SHORT).show()
+                    finish()
+                }
+                is BookEvent.Deleted -> {
+                    Toast.makeText(this, "Removed ${e.title}", Toast.LENGTH_SHORT).show()
+                    finish()
+                }
+                is BookEvent.SaveFailed -> {
+                    binding.btnSaveBook.isEnabled = true
+                    Toast.makeText(this, e.message, Toast.LENGTH_LONG).show()
+                }
+                is BookEvent.DeleteFailed -> Toast.makeText(this, e.message, Toast.LENGTH_LONG).show()
+                else -> Unit
+            }
+        }
+    }
+
     private fun showDeleteConfirmation(book: Book) {
-        androidx.appcompat.app.AlertDialog.Builder(this)
+        AlertDialog.Builder(this)
             .setTitle("Delete Book")
             .setMessage("Are you sure you want to remove '${book.title}' from your library?")
-            .setPositiveButton("Delete") { _, _ ->
-                viewModel.deleteBook(book)
-            }
+            .setPositiveButton("Delete") { _, _ -> viewModel.deleteBook(book) }
             .setNegativeButton("Cancel", null)
             .show()
     }
+
     private fun populateFields(book: Book) {
         binding.editBookTitle.setText(book.title)
         binding.editBookAuthor.setText(book.author)
         binding.editBookIsbn.setText(book.isbn)
-        binding.editBookSummary.setText(book.summary)
+        binding.editBookGenre.setText(book.tagsGenre)
+        binding.editBookPublisher.setText(book.publisher)
+        binding.editBookYear.setText(book.publishedYear?.toString() ?: "")
         binding.editBookPages.setText(book.pageCount?.toString() ?: "")
-        this.existingCoverPath = book.coverImagePath ?: book.imageUrl
-        this.selectedBookcaseId = book.bookcaseId
+        binding.editBookSummary.setText(book.summary)
+        binding.editBookNotes.setText(book.myNotes)
+        binding.switchIsLoaned.isChecked = book.isLoaned
 
-        val currentShelf = allBookcases.find { it.id == book.bookcaseId }
-        currentShelf?.let {
-            binding.autoCompleteBookcase.setText(it.shelfName, false)
+        when (book.status) {
+            BookStatus.READ -> binding.radioStatusRead.isChecked = true
+            BookStatus.WISHLIST -> binding.radioStatusWishlist.isChecked = true
+            else -> binding.radioStatusOwned.isChecked = true
         }
 
-        if (!this.existingCoverPath.isNullOrEmpty()) {
-            binding.imgBookCoverPreview.load(this.existingCoverPath)
+        selectedBookcaseId = book.bookcaseId
+        showSelectedShelf()
+
+        val cover = book.coverImagePath ?: book.imageUrl
+        if (!cover.isNullOrEmpty()) {
+            binding.imgBookCoverPreview.load(cover) {
+                placeholder(R.drawable.ic_book_placeholder)
+                error(R.drawable.ic_book_placeholder)
+            }
         }
+    }
+
+    private fun selectedStatus(): String = when (binding.radioGroupStatus.checkedRadioButtonId) {
+        R.id.radio_status_read -> BookStatus.READ
+        R.id.radio_status_wishlist -> BookStatus.WISHLIST
+        else -> BookStatus.OWNED
     }
 
     private fun saveBook() {
         val title = binding.editBookTitle.text.toString().trim()
         val author = binding.editBookAuthor.text.toString().trim()
-        val currentUserId = UserSession.currentUser?.id ?: return
 
         if (title.isEmpty() || author.isEmpty()) {
             Toast.makeText(this, "Please fill in required fields (*)", Toast.LENGTH_SHORT).show()
             return
         }
 
-        val book = Book(
-            id = if (bookId > 0) bookId else 0,
-            ownerId = currentUserId,
+        // Start from the stored book so fields this screen doesn't show (cover URL, data source)
+        // are kept, then apply what's on screen.
+        val base = loadedBook ?: Book(ownerId = userId, bookcaseId = null, title = title, author = author)
+        val book = base.copy(
+            ownerId = userId,
             title = title,
             author = author,
-            isbn = binding.editBookIsbn.text.toString().trim(),
-            publisher = binding.editBookPublisher.text.toString().trim(),
+            isbn = binding.editBookIsbn.text.toString().trim().ifEmpty { null },
+            publisher = binding.editBookPublisher.text.toString().trim().ifEmpty { null },
             publishedYear = binding.editBookYear.text.toString().toIntOrNull(),
-            tagsGenre = binding.editBookGenre.text.toString().trim(),
-            pageCount = binding.editBookPages.text.toString().toIntOrNull() ?: 0,
-            summary = binding.editBookSummary.text.toString().trim(),
-            myNotes = binding.editBookNotes.text.toString(),
-            status = "Owned",
+            tagsGenre = binding.editBookGenre.text.toString().trim().ifEmpty { null },
+            pageCount = binding.editBookPages.text.toString().toIntOrNull()?.takeIf { it > 0 },
+            summary = binding.editBookSummary.text.toString().trim().ifEmpty { null },
+            myNotes = binding.editBookNotes.text.toString().ifEmpty { null },
+            status = selectedStatus(),
             isLoaned = binding.switchIsLoaned.isChecked,
             bookcaseId = selectedBookcaseId,
-            coverImagePath = selectedImageUri?.toString() ?: existingCoverPath
+            coverImagePath = pickedCoverPath ?: base.coverImagePath
         )
-        viewModel.addBook(book)
-        Toast.makeText(this, "Successfully saved $title", Toast.LENGTH_SHORT).show()
-        finish()
+        binding.btnSaveBook.isEnabled = false
+        viewModel.saveBook(book)
     }
-    private fun SetupBookcaseSpinner() {
-        val userId = UserSession.currentUser?.id ?: -1
 
-        viewModel.getAllBookcases(userId).observe(this) { bookcases ->
+    private fun setupBookcaseMenu() {
+        viewModel.getBookcases(userId).observe(this) { bookcases ->
             allBookcases = bookcases
-
-            val nameList = bookcases.map { it.shelfName }
-
-            val adapter = ArrayAdapter<String>(
+            val adapter = ArrayAdapter(
                 this@EditBookActivity,
                 android.R.layout.simple_dropdown_item_1line,
-                nameList
+                bookcases.map { it.shelfName }
             )
-
-            val autoView = binding.autoCompleteBookcase as? AutoCompleteTextView
-            autoView?.setAdapter(adapter)
-
-            autoView?.setOnItemClickListener { _, _, position, _ ->
-                val selectedShelf = allBookcases[position]
-                selectedBookcaseId = selectedShelf.id
+            binding.autoCompleteBookcase.setAdapter(adapter)
+            binding.autoCompleteBookcase.setOnItemClickListener { _, _, position, _ ->
+                selectedBookcaseId = allBookcases[position].id
             }
+            showSelectedShelf()
+        }
+    }
 
-            if (bookId != -1) {
-                val currentBooks = viewModel.getBooksForUser(userId).value
-                val currentBook = currentBooks?.find { it.id == bookId }
-                val currentShelf = allBookcases.find { it.id == currentBook?.bookcaseId }
+    /** Shelves and the book load separately; this runs after either one arrives. */
+    private fun showSelectedShelf() {
+        val shelf = allBookcases.find { it.id == selectedBookcaseId } ?: return
+        binding.autoCompleteBookcase.setText(shelf.shelfName, false)
+    }
 
-                currentShelf?.let { shelf ->
-                    autoView?.setText(shelf.shelfName, false)
-                    selectedBookcaseId = shelf.id
+    /**
+     * The photo picker only grants temporary access to the picked image, so saving its link meant
+     * the cover could vanish after a restart. Copy the image into app storage and save that file.
+     */
+    private fun copyCoverToAppStorage(uri: Uri) {
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                try {
+                    val dir = File(filesDir, "covers").apply { mkdirs() }
+                    val file = File(dir, "${UUID.randomUUID()}.jpg")
+                    val copied = contentResolver.openInputStream(uri)?.use { input ->
+                        file.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (copied == null) null else Uri.fromFile(file).toString()
+                } catch (e: Exception) {
+                    null
                 }
             }
+            if (saved == null) {
+                Toast.makeText(this@EditBookActivity, "Couldn't use that image", Toast.LENGTH_SHORT).show()
+            } else {
+                pickedCoverPath = saved
+                binding.imgBookCoverPreview.load(saved)
+            }
         }
+    }
+
+    companion object {
+        const val EXTRA_BOOK_ID = "BOOK_ID"
+        private const val STATE_SHELF_ID = "selected_shelf_id"
+        private const val STATE_COVER = "picked_cover"
     }
 }

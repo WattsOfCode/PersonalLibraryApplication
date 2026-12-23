@@ -1,6 +1,5 @@
 package com.example.booknookv2
 
-import android.provider.ContactsContract
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey

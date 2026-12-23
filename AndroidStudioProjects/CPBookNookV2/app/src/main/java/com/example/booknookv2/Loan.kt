@@ -3,10 +3,12 @@ package com.example.booknookv2
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.ForeignKey
+import androidx.room.Index
 
 
 @Entity(
-    tableName = "Loans", // Added missing comma here
+    tableName = "Loans",
+    indices = [Index("bookId")],
     foreignKeys = [
         ForeignKey(
             entity = Book::class,
